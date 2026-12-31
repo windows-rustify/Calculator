@@ -1,6 +1,6 @@
 [package]
 name = "winova-calculator"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 publish = false
 description = "Independent native WinUI desktop calculator, written in Rust"

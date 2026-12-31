@@ -7,6 +7,7 @@ pub mod graph;
 pub mod model;
 pub mod programmer;
 pub mod standard;
+pub mod ui_layout;
 
 pub fn finite(value: f64) -> Result<f64, &'static str> {
     if value.is_finite() {

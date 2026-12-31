@@ -7,13 +7,31 @@ use winova_calculator::{
     model::{Command, Mode, Model, Panel, Theme, MODE_LABELS},
     number,
     programmer::Radix,
+    ui_layout::{body_size, navigation_range, page_bounds, INITIAL_WIDTH, INITIAL_HEIGHT,
+        MIN_WIDTH, MIN_HEIGHT, INSET, HEADER_HEIGHT},
 };
 
 const TITLE: &str = "Winova Calculator";
-const GAP: f64 = 6.0;
-const INSET: f64 = 16.0;
-const INITIAL_WIDTH: f64 = 420.0;
-const INITIAL_HEIGHT: f64 = 710.0;
+const GAP: f64 = 5.0;
+
+// System font glyphs, not copied Calculator assets.
+const MENU: &str = "\u{e700}";
+const CLOSE: &str = "\u{e711}";
+const COPY: &str = "\u{e8c8}";
+const HISTORY: &str = "\u{e81c}";
+const MEMORY: &str = "\u{e74e}";
+const SETTINGS: &str = "\u{e713}";
+const ADD: &str = "\u{e710}";
+const DELETE: &str = "\u{e74d}";
+const LEFT: &str = "\u{e76b}";
+const RIGHT: &str = "\u{e76c}";
+const MODE_ICONS: [&str; 6] = [
+    "\u{e8ef}", "\u{e94b}", "\u{e9d9}", "\u{e943}", "\u{e787}", "\u{e8c7}",
+];
+// Unit symbols are unambiguous, compact icons for the converter categories.
+const UNIT_ICONS: [&str; 13] = [
+    "m³", "m", "kg", "°C", "J", "m²", "m/s", "s", "W", "B", "Pa", "∠", "L/km",
+];
 
 #[derive(Clone)]
 pub enum Message {
@@ -24,6 +42,10 @@ pub enum Message {
     GraphMove(Point, bool),
     GraphEnd,
     GraphLeave,
+    Navigation(bool),
+    NavigationPage(usize),
+    RecordsPage(usize),
+    GraphFunction(usize),
     Noop,
 }
 
@@ -33,6 +55,10 @@ pub struct CalculatorWindow {
     height: f64,
     copy_status: String,
     drag_anchor: Option<Point>,
+    nav_open: bool,
+    nav_page: usize,
+    records_page: usize,
+    graph_function: usize,
 }
 
 impl Component for CalculatorWindow {
@@ -46,6 +72,10 @@ impl Component for CalculatorWindow {
             height: INITIAL_HEIGHT,
             copy_status: String::new(),
             drag_anchor: None,
+            nav_open: false,
+            nav_page: 0,
+            records_page: 0,
+            graph_function: 0,
         }
     }
 
@@ -53,7 +83,21 @@ impl Component for CalculatorWindow {
         match message {
             Message::Command(command) => {
                 self.copy_status.clear();
+                match &command {
+                    Command::SelectMode(_) => {
+                        self.nav_open = false;
+                        self.records_page = 0;
+                        self.model.panel = Panel::None;
+                    }
+                    Command::TogglePanel(_) | Command::ClearHistory => self.records_page = 0,
+                    Command::Memory(key) if key == "MC" => self.records_page = 0,
+                    Command::HistoryRecall(_) | Command::MemoryRecall(_) => self.model.panel = Panel::None,
+                    _ => {}
+                }
+                let graph_added = matches!(&command, Command::GraphAdd);
                 self.model.dispatch(command);
+                if graph_added { self.graph_function = self.model.graph.expressions.len().saturating_sub(1); }
+                self.graph_function = self.graph_function.min(self.model.graph.expressions.len().saturating_sub(1));
                 if self.model.mode != Mode::Graphing { self.drag_anchor = None; }
             }
             Message::Copy(value) => {
@@ -87,6 +131,15 @@ impl Component for CalculatorWindow {
             Message::GraphLeave => {
                 if self.drag_anchor.is_none() { self.model.dispatch(Command::GraphCursor(None)); }
             }
+            Message::Navigation(open) => {
+                self.nav_open = open;
+                if open {
+                    self.nav_page = match self.model.mode_index() { 0..=5 => 0, 6..=12 => 1, _ => 2 };
+                }
+            }
+            Message::NavigationPage(page) => self.nav_page = page.min(2),
+            Message::RecordsPage(page) => self.records_page = page,
+            Message::GraphFunction(index) => self.graph_function = index.min(self.model.graph.expressions.len().saturating_sub(1)),
             Message::Noop => {}
         }
     }
@@ -100,7 +153,8 @@ impl Component for CalculatorWindow {
         context.window_visuals(
             WindowVisuals::new()
                 .client_size(INITIAL_WIDTH, INITIAL_HEIGHT)
-                .constraints(WindowConstraints { min_width: Some(340.0), min_height: Some(465.0), max_width: None, max_height: None })
+                .constraints(WindowConstraints { min_width: Some(MIN_WIDTH), min_height: Some(MIN_HEIGHT), max_width: None, max_height: None })
+                .backdrop(SystemBackdrop::Mica)
                 .theme(theme),
         );
         let resize = context.callback(|size: WindowSize| Message::Resize(size.width, size.height));
@@ -119,20 +173,25 @@ impl Component for CalculatorWindow {
                     .text_wrapping(TextWrapping::Wrap),
             )).into(),
         };
-        let root = Grid::new()
+        let (width, height) = self.body_dimensions();
+        let content = Grid::new()
             .margin(Thickness::uniform(INSET))
-            .rows([GridLength::Auto, GridLength::STAR])
-            .row_spacing(14.0)
+            .rows([GridLength::Pixel(HEADER_HEIGHT), GridLength::STAR])
+            .row_spacing(GAP)
             .children((
                 self.header(context).grid_row(0),
-                ScrollView::new()
-                    .content(
-                        Border::new()
-                            .padding(Thickness::new(0.0, 0.0, 2.0, 8.0))
-                            .content(body),
-                    )
+                Viewbox::new().stretch(Stretch::Uniform)
+                    .content(Grid::new().width(width).height(height).children((body,)))
                     .grid_row(1),
             ));
+        // Native overlay pane provides light dismiss without squeezing the calculator.
+        let root = SplitView::new()
+            .display_mode(SplitViewDisplayMode::Overlay)
+            .open_pane_length((self.width - 48.0).clamp(272.0, 300.0))
+            .is_pane_open(self.nav_open)
+            .on_pane_closed(context.callback(|_: bool| Message::Navigation(false)))
+            .pane(self.sidebar(context))
+            .content(content);
         context.window_frame(TITLE, root)
     }
 }
@@ -167,6 +226,53 @@ fn button(context: &ViewContext<CalculatorWindow>, label: &str, command: Command
         .on_click(context.message(Message::Command(command)))
         .min_height(32.0)
 }
+fn glyph(value: &str, size: f64) -> FontIcon {
+    FontIcon::new().glyph(value).font_size(size).is_hit_test_visible(false)
+}
+
+fn mode_icon(index: usize) -> View {
+    if let Some(icon) = MODE_ICONS.get(index) {
+        glyph(icon, 18.0).width(40.0).into()
+    } else {
+        text(UNIT_ICONS.get(index - MODE_ICONS.len()).copied().unwrap_or("↔"))
+            .font_size(13.0).font_weight(FontWeight::SEMI_BOLD)
+            .width(40.0).text_alignment(TextAlignment::Center)
+            .vertical_alignment(VerticalAlignment::Center).into()
+    }
+}
+
+fn icon_button(context: &ViewContext<CalculatorWindow>, icon: &str, label: &str, message: Message) -> Button {
+    Button::new()
+        .content(glyph(icon, 17.0))
+        .automation_name(label)
+        .automation_help_text(label)
+        .style(ButtonStyle::Subtle)
+        .min_width(34.0).min_height(32.0)
+        .padding(Thickness::uniform(5.0))
+        .on_click(context.message(message))
+}
+
+fn key_icon(key: &str) -> Option<&'static str> {
+    match key {
+        "×" => Some("\u{e947}"), "+" => Some("\u{e948}"), "−" => Some("\u{e949}"),
+        "÷" => Some("\u{e94a}"), "√x" => Some("\u{e94b}"), "%" => Some("\u{e94c}"),
+        "+/−" => Some("\u{e94d}"), "=" => Some("\u{e94e}"), "⌫" => Some("\u{e94f}"),
+        _ => None,
+    }
+}
+
+// Auto-sized tool rows above a single stretching workspace; no scroll container.
+fn workspace(rows: Vec<View>, fill: impl Into<View>) -> Grid {
+    let last = rows.len();
+    let mut children: Vec<View> = rows.into_iter().enumerate().map(|(i, content)| {
+        Border::new().content(content).grid_row(i as i32).into()
+    }).collect();
+    children.push(Border::new().content(fill).grid_row(last as i32).into());
+    let mut heights = vec![GridLength::Auto; last];
+    heights.push(GridLength::STAR);
+    Grid::new().rows(heights).row_spacing(GAP).children(children)
+}
+
 fn selected_button(context: &ViewContext<CalculatorWindow>, label: &str, command: Command, selected: bool) -> Button {
     button(context, label, command)
         .style(if selected { ButtonStyle::Accent } else { ButtonStyle::Default })
@@ -210,7 +316,7 @@ fn theme_brush(value: ThemeBrush) -> Brush {
 fn card(content: impl Into<View>) -> Border {
     Border::new()
         .corner_radius(10.0)
-        .padding(Thickness::uniform(12.0))
+        .padding(Thickness::uniform(8.0))
         .background(theme_brush(ThemeBrush::CardBackground))
         .border_brush(theme_brush(ThemeBrush::CardStroke))
         .border_thickness(Thickness::uniform(1.0))
@@ -223,7 +329,7 @@ fn equal_grid(children: Vec<View>, columns: usize) -> Grid {
 }
 
 fn keypad(
-    context: &ViewContext<CalculatorWindow>, keys: &[&str], cols: usize, height: f64,
+    context: &ViewContext<CalculatorWindow>, keys: &[&str], cols: usize,
     available: impl Fn(&str) -> bool,
 ) -> Grid {
     let children: Vec<View> = keys.iter().enumerate().map(|(i, &key)| {
@@ -241,8 +347,12 @@ fn keypad(
             "1/x" => "Reciprocal",
             _ => key,
         };
+        let content: View = match key_icon(key) {
+            Some(icon) => glyph(icon, 18.0).into(),
+            None => text(key).font_size(17.0).font_weight(FontWeight::SEMI_BOLD).into(),
+        };
         Button::new()
-            .content(text(key).font_size(17.0).font_weight(FontWeight::SEMI_BOLD))
+            .content(content)
             .automation_name(label)
             .is_enabled(available(key))
             .style(if key == "=" { ButtonStyle::Accent } else { ButtonStyle::Default })
@@ -250,80 +360,152 @@ fn keypad(
             .horizontal_content_alignment(HorizontalAlignment::Center)
             .vertical_content_alignment(VerticalAlignment::Center)
             .padding(Thickness::xy(2.0, 4.0))
-            .min_height(height)
+            .vertical_alignment(VerticalAlignment::Stretch)
+            .min_height(28.0)
             .grid_row((i / cols) as i32)
             .grid_column((i % cols) as i32)
             .on_click(context.message(Message::Command(Command::Key(key.into()))))
             .into()
     }).collect();
-    equal_grid(children, cols).rows(vec![GridLength::Auto; keys.len().div_ceil(cols)])
+    equal_grid(children, cols).rows(vec![GridLength::STAR; keys.len().div_ceil(cols)])
 }
 
 impl CalculatorWindow {
+    fn body_dimensions(&self) -> (f64, f64) {
+        let minimum = if self.model.panel != Panel::None { 430.0 } else { match self.model.mode {
+            Mode::Scientific => 530.0,
+            Mode::Programmer => 560.0,
+            Mode::Convert => 510.0,
+            Mode::Graphing => 470.0,
+            _ => 480.0,
+        }};
+        body_size(self.width, self.height, minimum)
+    }
+
     fn header(&self, context: &ViewContext<Self>) -> Grid {
+        let mode = self.model.mode_index();
+        let mut children: Vec<View> = vec![
+            icon_button(context, MENU, "Open navigation", Message::Navigation(true)).grid_column(0).into(),
+            text(MODE_LABELS[mode]).font_size(21.0).font_weight(FontWeight::SEMI_BOLD)
+                .vertical_alignment(VerticalAlignment::Center).grid_column(1).into(),
+        ];
+        if matches!(self.model.mode, Mode::Standard | Mode::Scientific | Mode::Programmer) {
+            let history = self.model.mode != Mode::Programmer;
+            children.push(icon_button(context, MEMORY, "Memory", Message::Command(Command::TogglePanel(Panel::Memory)))
+                .style(if self.model.panel == Panel::Memory { ButtonStyle::Accent } else { ButtonStyle::Subtle })
+                .grid_column(2).into());
+            if history {
+                children.push(icon_button(context, HISTORY, "History", Message::Command(Command::TogglePanel(Panel::History)))
+                    .style(if self.model.panel == Panel::History { ButtonStyle::Accent } else { ButtonStyle::Subtle })
+                    .grid_column(3).into());
+            }
+        }
+        Grid::new().columns([GridLength::Auto, GridLength::STAR, GridLength::Auto, GridLength::Auto])
+            .column_spacing(GAP).children(children)
+    }
+
+    fn sidebar(&self, context: &ViewContext<Self>) -> Border {
         let theme = match self.model.theme { Theme::System => 0, Theme::Light => 1, Theme::Dark => 2 };
-        Grid::new().columns([GridLength::STAR, GridLength::Pixel(112.0)]).column_spacing(10.0)
-            .children((
-                labeled_choice(context, "Calculator mode", MODE_LABELS, self.model.mode_index(), Command::SelectMode).grid_column(0),
-                labeled_choice(context, "Appearance", ["System", "Light", "Dark"], theme, Command::SelectTheme).grid_column(1),
-            ))
+        let active = self.model.mode_index();
+        let page = self.nav_page;
+        let mut entries: Vec<View> = vec![Grid::new().columns([GridLength::STAR, GridLength::Auto]).children((
+            heading("Navigation").vertical_alignment(VerticalAlignment::Center).grid_column(0),
+            icon_button(context, CLOSE, "Close navigation", Message::Navigation(false)).grid_column(1),
+        )).into()];
+        let tabs: Vec<View> = ["Calculator", "Units", "More units"].into_iter().enumerate().map(|(i, label)| {
+            Button::new().content(text(label).font_size(12.0)).automation_name(label)
+                .style(if page == i { ButtonStyle::Accent } else { ButtonStyle::Subtle })
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .padding(Thickness::xy(3.0, 5.0)).min_height(32.0)
+                .grid_column(i as i32)
+                .on_click(context.message(Message::NavigationPage(i))).into()
+        }).collect();
+        entries.push(equal_grid(tabs, 3).into());
+        for index in navigation_range(page) {
+            let item = Button::new()
+                .content(horizontal((mode_icon(index), text(MODE_LABELS[index]).font_size(15.0).vertical_alignment(VerticalAlignment::Center))))
+                .automation_name(MODE_LABELS[index])
+                .style(if index == active { ButtonStyle::Accent } else { ButtonStyle::Subtle })
+                .horizontal_alignment(HorizontalAlignment::Stretch)
+                .horizontal_content_alignment(HorizontalAlignment::Left)
+                .padding(Thickness::xy(10.0, 6.0)).min_height(38.0)
+                .on_click(context.message(Message::Command(Command::SelectMode(index))));
+            entries.push(item.into());
+        }
+        // Appearance remains available directly in the pane, not on the main keypad.
+        let appearance = vertical((
+            horizontal((glyph(SETTINGS, 16.0), text("Appearance").font_size(14.0))),
+            choice(context, "Appearance", ["System", "Light", "Dark"], theme, Command::SelectTheme),
+        ));
+        Border::new().padding(Thickness::uniform(14.0))
+            .background(theme_brush(ThemeBrush::SolidBackground))
+            .content(Grid::new().rows([GridLength::STAR, GridLength::Auto]).row_spacing(10.0).children((
+                vertical(entries).grid_row(0),
+                appearance.grid_row(1),
+            )))
     }
 
     fn display(&self, context: &ViewContext<Self>, caption: &str, value: &str, error: bool) -> Border {
-        let size = if value.chars().count() > 25 { 23.0 } else if value.chars().count() > 15 { 30.0 } else { 46.0 };
+        let size = if value.chars().count() > 50 { 15.0 } else if value.chars().count() > 25 { 23.0 }
+            else if value.chars().count() > 15 { 28.0 } else if self.model.mode == Mode::Standard { 44.0 } else { 34.0 };
         let result = text(value).font_size(size).font_weight(FontWeight::SEMI_BOLD)
             .text_alignment(TextAlignment::Right)
             .text_wrapping(TextWrapping::Wrap)
             .is_text_selection_enabled(true)
             .automation_name(format!("Result: {value}"));
+        let result = if self.model.mode == Mode::Programmer { result.font_family("Consolas") } else { result };
         let result = if error { result.foreground(theme_brush(ThemeBrush::SystemCritical)) } else { result };
         let caption_row = Grid::new().columns([GridLength::STAR, GridLength::Auto]).children((
-            text(caption).font_size(13.0).text_wrapping(TextWrapping::Wrap).vertical_alignment(VerticalAlignment::Center).grid_column(0),
-            Button::new().content("Copy").style(ButtonStyle::Subtle).grid_column(1)
-                .automation_name("Copy result").is_enabled(!error)
-                .on_click(context.message(Message::Copy(value.to_owned()))),
+            text(if self.copy_status.is_empty() { caption } else { &self.copy_status }).font_size(12.0).text_trimming(TextTrimming::CharacterEllipsis).automation_name(if self.copy_status.is_empty() { caption } else { &self.copy_status }).vertical_alignment(VerticalAlignment::Center).grid_column(0),
+            icon_button(context, COPY, "Copy result", Message::Copy(value.to_owned())).grid_column(1)
+                .is_enabled(!error),
         ));
-        let mut content: Vec<View> = vec![caption_row.into(), result.into()];
-        if !self.copy_status.is_empty() {
-            content.push(text(&self.copy_status).font_size(12.0).text_alignment(TextAlignment::Right).into());
-        }
-        card(vertical(content))
+        card(vertical((caption_row, result)))
     }
 
     fn memory_panel(&self, context: &ViewContext<Self>, data: &[String], history: &[String]) -> View {
         let panel = self.model.panel;
-        if panel == Panel::None { return vertical(Vec::<View>::new()).into(); }
-        let mut rows: Vec<View> = vec![Grid::new().columns([GridLength::STAR, GridLength::Auto]).children((
-            heading(if panel == Panel::History { "History" } else { "Memory" }).grid_column(0),
-            if panel == Panel::History {
-                button(context, "Clear history", Command::ClearHistory).grid_column(1)
-            } else {
-                button(context, "Clear memory", Command::Memory("MC".into())).grid_column(1)
-            },
-        )).into()];
+        let title = if panel == Panel::History { "History" } else { "Memory" };
+        let clear = if panel == Panel::History { Command::ClearHistory } else { Command::Memory("MC".into()) };
         let records = if panel == Panel::History { history } else { data };
+        let (start, end, page, pages) = page_bounds(records.len(), self.records_page);
+        let header = Grid::new().columns([GridLength::STAR, GridLength::Auto, GridLength::Auto]).children((
+            heading(title).vertical_alignment(VerticalAlignment::Center).grid_column(0),
+            icon_button(context, DELETE, "Clear all records", Message::Command(clear)).grid_column(1).is_enabled(!records.is_empty()),
+            icon_button(context, CLOSE, "Return to calculator", Message::Command(Command::TogglePanel(panel))).grid_column(2),
+        ));
+        let mut rows: Vec<View> = Vec::new();
         if records.is_empty() {
             rows.push(text(if panel == Panel::History { "No calculations yet." } else { "No saved values." }).into());
         }
-        for (index, value) in records.iter().enumerate().rev() {
+        for index in (start..end).rev() {
+            let value = &records[index];
             let recall = if panel == Panel::History { Command::HistoryRecall(index) } else { Command::MemoryRecall(index) };
             let entry = Button::new()
-                .content(text(value).text_wrapping(TextWrapping::Wrap))
+                .content(text(value).text_trimming(TextTrimming::CharacterEllipsis).font_size(15.0))
                 .automation_name(format!("Recall {value}"))
                 .horizontal_alignment(HorizontalAlignment::Stretch)
                 .horizontal_content_alignment(HorizontalAlignment::Left)
-                .on_click(context.message(Message::Command(recall)));
+                .min_height(40.0).on_click(context.message(Message::Command(recall)));
             if panel == Panel::Memory {
                 rows.push(Grid::new().columns([GridLength::STAR, GridLength::Auto]).column_spacing(GAP).children((
                     entry.grid_column(0),
-                    button(context, "Remove", Command::MemoryRemove(index)).grid_column(1),
+                    icon_button(context, DELETE, "Remove value", Message::Command(Command::MemoryRemove(index))).grid_column(1),
                 )).into());
             } else { rows.push(entry.into()); }
         }
-        card(ScrollView::new().max_height(180.0).content(vertical(rows))).into()
+        let pager = Grid::new().columns([GridLength::Auto, GridLength::STAR, GridLength::Auto]).children((
+            icon_button(context, LEFT, "Newer records", Message::RecordsPage(page.saturating_sub(1))).is_enabled(page > 0).grid_column(0),
+            text(format!("{} / {}", page + 1, pages)).text_alignment(TextAlignment::Center)
+                .vertical_alignment(VerticalAlignment::Center).grid_column(1),
+            icon_button(context, RIGHT, "Older records", Message::RecordsPage(page + 1)).is_enabled(page + 1 < pages).grid_column(2),
+        ));
+        card(Grid::new().rows([GridLength::Auto, GridLength::STAR, GridLength::Auto]).row_spacing(GAP).children((
+            header.grid_row(0), vertical(rows).grid_row(1), pager.grid_row(2),
+        ))).into()
     }
 
-    fn memory_bar(&self, context: &ViewContext<Self>, keys: &[&str], has_memory: bool, history: bool) -> Grid {
+    fn memory_bar(&self, context: &ViewContext<Self>, keys: &[&str], has_memory: bool) -> Grid {
         let actions: Vec<View> = keys.iter().enumerate().map(|(i, key)| {
             button(context, key, Command::Memory((*key).to_owned()))
                 .style(ButtonStyle::Subtle)
@@ -333,20 +515,7 @@ impl CalculatorWindow {
                 .grid_column(i as i32)
                 .into()
         }).collect();
-        let mut panels = vec![selected_button(context, "Memory", Command::TogglePanel(Panel::Memory), self.model.panel == Panel::Memory)
-            .horizontal_alignment(HorizontalAlignment::Stretch).grid_column(0).into()];
-        if history {
-            panels.push(selected_button(context, "History", Command::TogglePanel(Panel::History), self.model.panel == Panel::History)
-                .horizontal_alignment(HorizontalAlignment::Stretch).grid_column(1).into());
-        }
-        Grid::new().rows([GridLength::Auto; 2]).row_spacing(GAP).children((
-            equal_grid(actions, keys.len()).grid_row(0),
-            equal_grid(panels, if history { 2 } else { 1 }).grid_row(1),
-        ))
-    }
-
-    fn key_height(&self, rows: usize, reserved: f64) -> f64 {
-        ((self.height - reserved - GAP * rows.saturating_sub(1) as f64) / rows as f64).clamp(37.0, 77.0)
+        equal_grid(actions, keys.len())
     }
 
     fn standard_view(&self, context: &ViewContext<Self>) -> View {
@@ -355,12 +524,11 @@ impl CalculatorWindow {
         let memory = engine.memory.iter().copied().map(number).collect::<Vec<_>>();
         let keys = ["CE", "C", "⌫", "÷", "%", "1/x", "x²", "√x", "7", "8", "9", "×",
             "4", "5", "6", "−", "1", "2", "3", "+", "+/−", "0", ".", "="];
-        let content = vertical((
-            self.display(context, &engine.expression, &engine.display, engine.error.is_some()),
-            self.memory_bar(context, &["MC", "MR", "M+", "M−", "MS"], !memory.is_empty(), true),
-            self.memory_panel(context, &memory, &history),
-            keypad(context, &keys, 4, self.key_height(6, 286.0), |_| true),
-        ));
+        if self.model.panel != Panel::None { return self.memory_panel(context, &memory, &history); }
+        let content = workspace(vec![
+            self.display(context, &engine.expression, &engine.display, engine.error.is_some()).into(),
+            self.memory_bar(context, &["MC", "MR", "M+", "M−", "MS"], !memory.is_empty()).into(),
+        ], keypad(context, &keys, 4, |_| true));
         self.keyboard_surface(context, content, false)
     }
 
@@ -385,14 +553,14 @@ impl CalculatorWindow {
             ));
         let keys = ["π", "e", "(", ")", "C", "x²", "1/x", "|x|", "mod", "⌫", "√x", "x³", "^", "n!", "÷",
             "sin", "7", "8", "9", "×", "10ˣ", "4", "5", "6", "−", "log", "1", "2", "3", "+", "ln", "eˣ", "0", ".", "="];
-        vertical((
-            text_input(context, "Expression", &m.scientific, Command::ScientificText).placeholder_text("Enter an expression"),
-            self.display(context, "Result", &m.scientific_result, m.scientific_result.parse::<f64>().is_err()),
-            tools,
-            self.memory_bar(context, &["MC", "MR", "M+", "M−", "MS"], !m.scientific_memory.is_empty(), true),
-            self.memory_panel(context, &m.scientific_memory, &history),
-            keypad(context, &keys, 5, self.key_height(7, 395.0), |_| true),
-        )).into()
+        if m.panel != Panel::None { return self.memory_panel(context, &m.scientific_memory, &history); }
+        workspace(vec![
+            TextBox::new().automation_name("Expression").text(&m.scientific).placeholder_text("Enter an expression")
+                .on_text_changed(context.callback(|value: Rc<str>| Message::Command(Command::ScientificText(value.to_string())))).into(),
+            self.display(context, "Result", &m.scientific_result, m.scientific_result.parse::<f64>().is_err()).into(),
+            tools.into(),
+            self.memory_bar(context, &["MC", "MR", "M+", "M−", "MS"], !m.scientific_memory.is_empty()).into(),
+        ], keypad(context, &keys, 5, |_| true)).into()
     }
 
     fn programmer_view(&self, context: &ViewContext<Self>) -> View {
@@ -403,7 +571,7 @@ impl CalculatorWindow {
             Grid::new().columns([GridLength::Pixel(66.0), GridLength::STAR]).column_spacing(8.0).children((
                 selected_button(context, radix.label(), Command::Radix(radix), p.radix == radix).grid_column(0),
                 text(p.format(radix)).font_family("Consolas").font_size(14.0)
-                    .text_wrapping(TextWrapping::Wrap).is_text_selection_enabled(true)
+                    .text_trimming(TextTrimming::CharacterEllipsis).is_text_selection_enabled(true)
                     .vertical_alignment(VerticalAlignment::Center).grid_column(1),
             )).into()
         }).collect();
@@ -414,7 +582,7 @@ impl CalculatorWindow {
             choice(context, "Word size", ["QWORD", "DWORD", "WORD", "BYTE"], word_index, |i| Command::Word([64, 32, 16, 8].get(i).copied().unwrap_or(64))).grid_column(2),
         ));
         let memory = p.memory.iter().map(|value| format!("{value:X}")).collect::<Vec<_>>();
-        let workspace = if m.bits_view {
+        let keys_area: View = if m.bits_view {
             self.bit_grid(context)
         } else {
             let ops = ComboBox::new().automation_name("Bitwise operations").placeholder_text("Bitwise operations")
@@ -427,21 +595,19 @@ impl CalculatorWindow {
             let keys = ["A", "B", "C", "⌫", "÷", "D", "E", "F", "mod", "×", "<<", "7", "8", "9", "−",
                 ">>", "4", "5", "6", "+", "NOT", "1", "2", "3", "=", "XOR", "AND", "0", "+/−", "Clear"];
             let base = p.radix.base();
-            vertical((ops, self.keyboard_surface(context, keypad(context, &keys, 5, self.key_height(6, 470.0), |key| {
+            workspace(vec![ops.into()], self.keyboard_surface(context, keypad(context, &keys, 5, |key| {
                 if key.len() == 1 && key.chars().next().is_some_and(|c| c.is_ascii_hexdigit()) {
                     key.chars().next().is_some_and(|c| c.is_digit(base))
                 } else { true }
-            }), true))).into()
+            }), true)).into()
         };
-        let content = vertical((
-            self.display(context, p.radix.label(), &display, p.error.is_some()),
-            card(vertical(radix_rows)),
-            tools,
-            self.memory_bar(context, &["MC", "MR", "MS"], !memory.is_empty(), false),
-            self.memory_panel(context, &memory, &[]),
-            workspace,
-        ));
-        content.into()
+        if m.panel != Panel::None { return self.memory_panel(context, &memory, &[]); }
+        workspace(vec![
+            self.display(context, p.radix.label(), &display, p.error.is_some()).into(),
+            card(StackPanel::new().spacing(2.0).children(radix_rows)).into(),
+            tools.into(),
+            self.memory_bar(context, &["MC", "MR", "MS"], !memory.is_empty()).into(),
+        ], keys_area).into()
     }
 
     fn bit_grid(&self, context: &ViewContext<Self>) -> View {
@@ -461,7 +627,7 @@ impl CalculatorWindow {
                         .style(if on { ButtonStyle::Accent } else { ButtonStyle::Default })
                         .horizontal_alignment(HorizontalAlignment::Stretch)
                         .horizontal_content_alignment(HorizontalAlignment::Center)
-                        .min_height(30.0).padding(Thickness::uniform(2.0))
+                        .vertical_alignment(VerticalAlignment::Stretch).min_height(24.0).padding(Thickness::uniform(2.0))
                         .grid_column(column as i32)
                         .on_click(context.message(Message::Command(Command::Bit(bit))))
                         .into(),
@@ -471,9 +637,9 @@ impl CalculatorWindow {
                 .column_spacing(6.0).children((
                     text(format!("{:02}–{:02}", start + 7, start)).font_size(11.0).vertical_alignment(VerticalAlignment::Center).grid_column(0),
                     equal_grid(bits, 8).grid_column(1),
-                )).into());
+                )).grid_row((7 - row) as i32).into());
         }
-        card(vertical(rows)).into()
+        card(Grid::new().rows([GridLength::STAR; 8]).row_spacing(3.0).children(rows)).into()
     }
 
     fn keyboard_surface(&self, context: &ViewContext<Self>, body: impl Into<View>, programmer: bool) -> View {
@@ -512,21 +678,31 @@ impl CalculatorWindow {
 
     fn graph_view(&self, context: &ViewContext<Self>) -> View {
         let graph = &self.model.graph;
-        let width = (self.width - 2.0 * INSET - 12.0).clamp(236.0, 1600.0);
-        let height = (self.height - 315.0).clamp(250.0, 900.0);
+        let (body_width, body_height) = self.body_dimensions();
+        let width = (body_width - 4.0).max(236.0);
+        let height = (body_height - 194.0).max(200.0);
         let colors = [Color::rgb(0, 118, 215), Color::rgb(224, 78, 88), Color::rgb(34, 158, 106),
             Color::rgb(154, 85, 215), Color::rgb(224, 145, 25), Color::rgb(20, 164, 177)];
-        let mut fields: Vec<View> = Vec::new();
-        for (index, expr) in graph.expressions.iter().enumerate() {
-            fields.push(Grid::new().columns([GridLength::Auto, GridLength::STAR, GridLength::Auto]).column_spacing(GAP).children((
-                text("●").foreground(Brush::Solid(colors[index])).font_size(20.0)
-                    .vertical_alignment(VerticalAlignment::Bottom).grid_column(0),
-                text_input(context, &format!("Function {}", index + 1), expr, move |value| Command::GraphEdit(index, value))
-                    .placeholder_text("y = f(x), e.g. sin(x)").grid_column(1),
-                button(context, "Remove", Command::GraphRemove(index)).vertical_alignment(VerticalAlignment::Bottom).grid_column(2),
-            )).into());
-        }
-        fields.push(button(context, "Add function", Command::GraphAdd).is_enabled(graph.expressions.len() < MAX_FUNCTIONS).into());
+        let index = self.graph_function.min(graph.expressions.len().saturating_sub(1));
+        let function_count = graph.expressions.len();
+        let functions: Vec<String> = (0..function_count).map(|i| format!("Function {}", i + 1)).collect();
+        let editor = Grid::new().columns([GridLength::STAR, GridLength::Auto, GridLength::Auto]).column_spacing(GAP).children((
+            ComboBox::new().automation_name("Choose function to edit")
+                .items_source(functions).selected_index(Some(index)).horizontal_alignment(HorizontalAlignment::Stretch)
+                .on_selection_changed(context.callback(|index: Option<usize>| index.map(Message::GraphFunction).unwrap_or(Message::Noop))).grid_column(0),
+            icon_button(context, ADD, "Add function", Message::Command(Command::GraphAdd))
+                .is_enabled(function_count < MAX_FUNCTIONS).grid_column(1),
+            icon_button(context, DELETE, "Remove function", Message::Command(Command::GraphRemove(index))).grid_column(2),
+        ));
+        let expression = Grid::new().columns([GridLength::Auto, GridLength::STAR]).column_spacing(GAP).children((
+            text("●").foreground(Brush::Solid(colors[index])).font_size(20.0)
+                .vertical_alignment(VerticalAlignment::Center).grid_column(0),
+            TextBox::new().automation_name(format!("Expression for function {}", index + 1)).text(&graph.expressions[index])
+                .placeholder_text("y = f(x), e.g. sin(x)")
+                .on_text_changed(context.callback(move |value: Rc<str>| Message::Command(Command::GraphEdit(index, value.to_string()))))
+                .grid_column(1),
+        ));
+        let mut graph_status = String::new();
 
         let origin = graph.origin(width,height);
         let spacing = if graph.scale < 22.0 { graph.scale * 5.0 } else { graph.scale };
@@ -555,9 +731,8 @@ impl CalculatorWindow {
         }
         for (index, expression) in graph.expressions.iter().enumerate() {
             let segments = graph.segments(expression,width,height);
-            if segments.is_empty() && !expression.trim().is_empty() {
-                fields.push(text(format!("Function {}: no visible samples in this view.", index + 1))
-                    .font_size(12.0).text_wrapping(TextWrapping::Wrap).into());
+            if segments.is_empty() && !expression.trim().is_empty() && index == self.graph_function {
+                graph_status = "No visible samples for selected function.".into();
             }
             for segment in segments {
                 geometry.push(line(segment.a, segment.b, Brush::Solid(colors[index]), 2.0));
@@ -591,10 +766,14 @@ impl CalculatorWindow {
             .on_pointer_capture_lost(context.message(Message::GraphEnd))
             .content(Canvas::new().width(width).height(height).children(geometry));
         let tools = Grid::new().columns([GridLength::STAR; 4]).column_spacing(GAP).children((
-            button(context, "+ Zoom", Command::GraphZoom(1.25)).grid_column(0),
-            button(context, "− Zoom", Command::GraphZoom(0.8)).grid_column(1),
-            button(context, "Reset", Command::GraphReset).grid_column(2),
-            selected_button(context, "Cursor", Command::GraphPointer(!self.model.graph_pointer), self.model.graph_pointer).grid_column(3),
+            icon_button(context, "\u{e710}", "Zoom in", Message::Command(Command::GraphZoom(1.25))).grid_column(0)
+                .horizontal_alignment(HorizontalAlignment::Stretch),
+            icon_button(context, "\u{e949}", "Zoom out", Message::Command(Command::GraphZoom(0.8))).grid_column(1)
+                .horizontal_alignment(HorizontalAlignment::Stretch),
+            button(context, "Reset", Command::GraphReset).grid_column(2)
+                .horizontal_alignment(HorizontalAlignment::Stretch),
+            selected_button(context, "Cursor", Command::GraphPointer(!self.model.graph_pointer), self.model.graph_pointer).grid_column(3)
+                .horizontal_alignment(HorizontalAlignment::Stretch),
         ));
         let arrows = horizontal((
             button(context, "←", Command::GraphPan(40.0, 0.0)).automation_name("Pan left"),
@@ -606,8 +785,8 @@ impl CalculatorWindow {
         let coord = graph.cursor.map(|p| {
             let world = graph.world_point(p, width, height);
             format!("x: {:.3}   y: {:.3}",world.x,world.y)
-        }).unwrap_or_default();
-        vertical((vertical(fields), tools, plot, arrows, text(coord).font_size(13.0))).into()
+        }).unwrap_or(graph_status);
+        vertical((editor, expression, tools, plot, arrows, text(coord).font_size(12.0))).into()
     }
 
     fn date_view(&self, context: &ViewContext<Self>) -> View {
@@ -648,13 +827,13 @@ impl CalculatorWindow {
             Err(error) => (error.to_owned(), true),
         };
         let keys = ["7", "8", "9", "4", "5", "6", "1", "2", "3", "+/−", "0", ".", "⌫", "Clear"];
-        vertical((
-            labeled_choice(context,"From",labels.clone(),m.unit_from,Command::UnitFrom),
-            text_input(context,"Value",&m.conversion_input,Command::ConversionText),
-            button(context,"⇅  Swap units",Command::SwapUnits).horizontal_alignment(HorizontalAlignment::Stretch),
-            labeled_choice(context,"To",labels,m.unit_to,Command::UnitTo),
-            self.display(context, units[m.unit_to].0, &result, error),
-            keypad(context,&keys,3,self.key_height(5,365.0), |_| true),
-        )).into()
+        workspace(vec![
+            labeled_choice(context,"From",labels.clone(),m.unit_from,Command::UnitFrom).into(),
+            TextBox::new().automation_name("Value").text(&m.conversion_input)
+                .on_text_changed(context.callback(|value: Rc<str>| Message::Command(Command::ConversionText(value.to_string())))).into(),
+            button(context,"⇅  Swap units",Command::SwapUnits).horizontal_alignment(HorizontalAlignment::Stretch).into(),
+            labeled_choice(context,"To",labels,m.unit_to,Command::UnitTo).into(),
+            self.display(context, units[m.unit_to].0, &result, error).into(),
+        ], keypad(context,&keys,3, |_| true)).into()
     }
 }

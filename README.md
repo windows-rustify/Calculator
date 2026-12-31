@@ -1,8 +1,8 @@
 # Winova Calculator
 
-An independent, Rust-native desktop calculator for Windows-Rust / Winova. Version 0.2.0 is an **unverified development candidate**, not a complete or installable Windows Calculator replacement.
+An independent, Rust-native desktop calculator for Windows-Rust / Winova. Version 0.2.1 is an **unverified development candidate**, not a complete or installable Windows Calculator replacement.
 
-The UI is now built in Rust using [Windows Reactor](https://docs.rs/windows-reactor/0.101.0/windows_reactor/) (pinned to 0.101.0), Microsoft's declarative native WinUI 3 framework. There is no egui/eframe, HTML, JavaScript, WebView, or authored XAML. The application uses WinUI controls, an independent Winova layout, Windows theme resources and the system accent. Microsoft Calculator artwork is not included.
+The UI is now built in Rust using [Windows Reactor](https://docs.rs/windows-reactor/0.101.0/windows_reactor/) (pinned to 0.101.0), Microsoft's declarative native WinUI 3 framework. There is no egui/eframe, HTML, JavaScript, WebView, or authored XAML. The application uses WinUI controls, an independent Winova layout, Windows theme resources, native Mica backdrop and the system accent. Microsoft Calculator artwork is not included.
 
 ## Development features
 
@@ -12,9 +12,13 @@ The UI is now built in Rust using [Windows Reactor](https://docs.rs/windows-reac
 - Graphing: up to six explicit functions of x on a native WinUI Canvas, zoom buttons, drag and button panning, reset and coordinate inspection.
 - Date calculation: elapsed days/weeks and date offsets.
 - Offline unit conversions across 13 categories; UK and US units distinguished where applicable.
-- Native window frame, resize, system/light/dark appearance, Windows accent, explicit clipboard copying, accessible control names and keyboard actions.
+- Compact 360 × 600 DIP initial client size, 340 × 560 DIP minimum, normal window resizing; the exact original Calculator size depends on OS build, DPI and saved window placement.
+- Wallpaper-tinted Windows Mica background (Windows can substitute a solid fallback), system/light/dark themes and OS accent.
+- Icon-led native overlay navigation pane, three pages covering all 19 modes, and appearance settings in the pane.
+- Stretchable keypad grids and a uniform fit-to-window fallback for denser modes. No application-level ScrollView; history/memory use five-entry pages and graph editing uses one selectable function editor while all curves stay plotted.
+- Native window frame, explicit clipboard copying, accessible control names and keyboard actions.
 
-The existing calculation engines are separated from the native UI through typed commands in `src/model.rs`. Plot sampling is isolated in `src/graph.rs`. Windows-only dependencies are target gated, enabling calculation and state tests on other platforms.
+The existing calculation engines are separated from the native UI through typed commands in `src/model.rs`. Plot sampling is isolated in `src/graph.rs`; compact layout and paging calculations are in `src/ui_layout.rs`. Windows-only dependencies are target gated, enabling calculation and state tests on other platforms.
 
 ## Build (Windows)
 
