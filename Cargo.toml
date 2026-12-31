@@ -1,0 +1,18 @@
+[package]
+name = "winova-calculator"
+version = "0.2.0"
+edition = "2021"
+publish = false
+description = "Independent native WinUI desktop calculator, written in Rust"
+
+[dependencies]
+chrono = { version = "=0.4.40", default-features = false, features = ["clock", "std"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-reactor = "=0.101.0"
+windows = { version = "=0.101.0", features = ["ApplicationModel_DataTransfer"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
