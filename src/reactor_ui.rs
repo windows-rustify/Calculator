@@ -7,7 +7,7 @@ use winova_calculator::{
     model::{Command, Mode, Model, Panel, Theme, MODE_LABELS},
     number,
     programmer::Radix,
-    ui_layout::{body_size, navigation_range, page_bounds, INITIAL_WIDTH, INITIAL_HEIGHT,
+    ui_layout::{body_size, navigation_range, page_bounds, scientific_keys, INITIAL_WIDTH, INITIAL_HEIGHT,
         MIN_WIDTH, MIN_HEIGHT, INSET, HEADER_HEIGHT},
 };
 
@@ -332,6 +332,13 @@ fn keypad(
     context: &ViewContext<CalculatorWindow>, keys: &[&str], cols: usize,
     available: impl Fn(&str) -> bool,
 ) -> Grid {
+    keypad_with_second(context, keys, cols, available, None)
+}
+
+fn keypad_with_second(
+    context: &ViewContext<CalculatorWindow>, keys: &[&str], cols: usize,
+    available: impl Fn(&str) -> bool, second: Option<bool>,
+) -> Grid {
     let children: Vec<View> = keys.iter().enumerate().map(|(i, &key)| {
         let label = match key {
             "⌫" => "Backspace",
@@ -345,17 +352,35 @@ fn keypad(
             "+/−" => "Change sign",
             "√x" => "Square root",
             "1/x" => "Reciprocal",
+            "∛x" => "Cube root",
+            "x²" => "Square",
+            "x³" => "Cube",
+            "xʸ" => "Raise to a power",
+            "10ˣ" => "Ten to the power",
+            "2ˣ" => "Two to the power",
+            "eˣ" => "Exponential",
+            "log₂" => "Base two logarithm",
+            "EXP" => "Enter scientific exponent",
+            "n!" => "Factorial",
+            "|x|" => "Absolute value",
+            "2nd" if second == Some(true) => "Second functions on",
+            "2nd" => "Second functions off",
             _ => key,
         };
         let content: View = match key_icon(key) {
             Some(icon) => glyph(icon, 18.0).into(),
+            None if second.is_some() && key != "=" && !key.chars().all(|c| c.is_ascii_digit()) =>
+                text(key).font_size(16.0).into(),
             None => text(key).font_size(17.0).font_weight(FontWeight::SEMI_BOLD).into(),
         };
+        let command = if key == "2nd" && second.is_some() {
+            Command::ToggleScientificSecond
+        } else { Command::Key(key.into()) };
         Button::new()
             .content(content)
             .automation_name(label)
             .is_enabled(available(key))
-            .style(if key == "=" { ButtonStyle::Accent } else { ButtonStyle::Default })
+            .style(if key == "=" || (key == "2nd" && second == Some(true)) { ButtonStyle::Accent } else { ButtonStyle::Default })
             .horizontal_alignment(HorizontalAlignment::Stretch)
             .horizontal_content_alignment(HorizontalAlignment::Center)
             .vertical_content_alignment(VerticalAlignment::Center)
@@ -364,7 +389,7 @@ fn keypad(
             .min_height(28.0)
             .grid_row((i / cols) as i32)
             .grid_column((i % cols) as i32)
-            .on_click(context.message(Message::Command(Command::Key(key.into()))))
+            .on_click(context.message(Message::Command(command)))
             .into()
     }).collect();
     equal_grid(children, cols).rows(vec![GridLength::STAR; keys.len().div_ceil(cols)])
@@ -535,32 +560,87 @@ impl CalculatorWindow {
     fn scientific_view(&self, context: &ViewContext<Self>) -> View {
         let m = &self.model;
         let angle_index = match m.angle { Angle::Degrees => 0, Angle::Radians => 1, Angle::Gradians => 2 };
+        let angle = ["DEG", "RAD", "GRAD"][angle_index];
         let history = m.scientific_history.iter().map(|(e,r)| format!("{e} = {r}")).collect::<Vec<_>>();
-        let tools = Grid::new().columns([GridLength::STAR, GridLength::Auto, GridLength::STAR])
-            .column_spacing(GAP).children((
-                choice(context, "Angle units", ["DEG", "RAD", "GRAD"], angle_index, Command::Angle).grid_column(0),
-                selected_button(context, "F-E", Command::ToggleNotation, m.notation).grid_column(1),
-                ComboBox::new().automation_name("Scientific functions").placeholder_text("Functions")
-                    .items_source(["sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
-                        "abs", "floor", "ceil", "round", "trunc", "log2", "cbrt"])
-                    .selected_index(None::<usize>)
-                    .horizontal_alignment(HorizontalAlignment::Stretch)
-                    .on_selection_changed(context.callback(|index: Option<usize>| {
-                        const FUNCTIONS: [&str; 19] = ["sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
-                            "abs", "floor", "ceil", "round", "trunc", "log2", "cbrt"];
-                        Message::Command(index.and_then(|i| FUNCTIONS.get(i)).map(|f| Command::Key((*f).into())).unwrap_or(Command::Noop))
-                    })).grid_column(2),
-            ));
-        let keys = ["π", "e", "(", ")", "C", "x²", "1/x", "|x|", "mod", "⌫", "√x", "x³", "^", "n!", "÷",
-            "sin", "7", "8", "9", "×", "10ˣ", "4", "5", "6", "−", "log", "1", "2", "3", "+", "ln", "eˣ", "0", ".", "="];
         if m.panel != Panel::None { return self.memory_panel(context, &m.scientific_memory, &history); }
+
+        // One compact expression/result surface, with the expression still editable
+        // using the native TextBox. Enter commits; normal text editing stays native.
+        let (value, error) = m.scientific_display();
+        let size = if value.chars().count() > 25 { 22.0 } else if value.chars().count() > 15 { 28.0 } else { 36.0 };
+        let result = text(&value).font_size(size).font_weight(FontWeight::SEMI_BOLD)
+            .text_alignment(TextAlignment::Right).text_trimming(TextTrimming::CharacterEllipsis)
+            .vertical_alignment(VerticalAlignment::Center).is_text_selection_enabled(true)
+            .automation_name(format!("Scientific result: {value}"));
+        let result = if error { result.foreground(theme_brush(ThemeBrush::SystemCritical)) } else { result };
+        let enter = context.sender();
+        let editor = Border::new().content(TextBox::new()
+            .automation_name("Scientific expression")
+            .text(&m.scientific).placeholder_text("Enter an expression")
+            .text_alignment(TextAlignment::Right)
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .on_text_changed(context.callback(|value: Rc<str>| Message::Command(Command::ScientificText(value.to_string())))))
+            .on_preview_key_down(RoutedCallback::new(move |event: KeyEventInfo| {
+                if event.key == VirtualKey::ENTER && !event.modifiers.contains(InputModifiers::CONTROL)
+                    && !event.modifiers.contains(InputModifiers::ALT) {
+                    enter.send(Message::Command(Command::Key("=".into())))
+                } else { false }
+            }));
+        let display = card(Grid::new().rows([GridLength::Auto, GridLength::Auto]).row_spacing(6.0).children((
+            editor.grid_row(0),
+            Grid::new().columns([GridLength::Auto, GridLength::STAR]).column_spacing(GAP).children((
+                icon_button(context, COPY, if self.copy_status.is_empty() { "Copy result" } else { &self.copy_status },
+                    Message::Copy(value.clone())).is_enabled(!error && value != "—").grid_column(0),
+                result.grid_column(1),
+            )).grid_row(1),
+        )));
+
+        let tools = Grid::new().columns([GridLength::Auto, GridLength::Auto, GridLength::STAR])
+            .column_spacing(GAP).children((
+                button(context, angle, Command::Angle((angle_index + 1) % 3))
+                    .style(ButtonStyle::Subtle).automation_name(format!("Angle units: {angle}; activate to change")).grid_column(0),
+                selected_button(context, "F-E", Command::ToggleNotation, m.notation)
+                    .automation_name("Toggle scientific notation").grid_column(1),
+                text(if self.copy_status.is_empty() { if m.scientific_second { "Alternate functions" } else { "" } } else { &self.copy_status })
+                    .font_size(12.0).text_alignment(TextAlignment::Right)
+                    .vertical_alignment(VerticalAlignment::Center).grid_column(2),
+            ));
+        let functions = Grid::new().columns([GridLength::STAR; 2]).column_spacing(GAP).children((
+            self.scientific_menu(context, "∠", "Trigonometry", vec![
+                MenuItem::item("sin", "sin"), MenuItem::item("cos", "cos"), MenuItem::item("tan", "tan"),
+                MenuItem::separator("inverse-separator"),
+                MenuItem::item("asin", "sin⁻¹"), MenuItem::item("acos", "cos⁻¹"), MenuItem::item("atan", "tan⁻¹"),
+                MenuItem::separator("hyperbolic-separator"),
+                MenuItem::item("sinh", "sinh"), MenuItem::item("cosh", "cosh"), MenuItem::item("tanh", "tanh"),
+                MenuItem::item("asinh", "sinh⁻¹"), MenuItem::item("acosh", "cosh⁻¹"), MenuItem::item("atanh", "tanh⁻¹"),
+            ], 0),
+            self.scientific_menu(context, "ƒ", "Function", vec![
+                MenuItem::item("abs", "Absolute value  |x|"), MenuItem::item("floor", "Floor"),
+                MenuItem::item("ceil", "Ceiling"), MenuItem::item("round", "Round"),
+                MenuItem::item("trunc", "Truncate"), MenuItem::separator("math-separator"),
+                MenuItem::item("log2", "Logarithm₂"), MenuItem::item("cbrt", "Cube root"),
+                MenuItem::item("exp", "Exponential  eˣ"),
+            ], 1),
+        ));
+        let keys = scientific_keys(m.scientific_second);
         workspace(vec![
-            TextBox::new().automation_name("Expression").text(&m.scientific).placeholder_text("Enter an expression")
-                .on_text_changed(context.callback(|value: Rc<str>| Message::Command(Command::ScientificText(value.to_string())))).into(),
-            self.display(context, "Result", &m.scientific_result, m.scientific_result.parse::<f64>().is_err()).into(),
-            tools.into(),
+            display.into(), tools.into(),
             self.memory_bar(context, &["MC", "MR", "M+", "M−", "MS"], !m.scientific_memory.is_empty()).into(),
-        ], keypad(context, &keys, 5, |_| true)).into()
+            functions.into(),
+        ], self.keyboard_surface(context, keypad_with_second(context, &keys, 5, |_| true, Some(m.scientific_second)), false)).into()
+    }
+
+    fn scientific_menu(&self, context: &ViewContext<Self>, symbol: &str, label: &str,
+        items: Vec<MenuItem>, column: i32) -> View {
+        Border::new().grid_column(column).content(DropDownButton::new().automation_name(label)
+            .content(horizontal((
+                text(symbol).font_size(17.0).vertical_alignment(VerticalAlignment::Center),
+                text(label).font_size(13.0).vertical_alignment(VerticalAlignment::Center),
+            )))
+            .horizontal_alignment(HorizontalAlignment::Stretch).min_height(32.0)
+            .menu(Menu::new(items, context.callback(|key: Key| {
+                key.as_str().map(|value| Message::Command(Command::Key(value.to_owned()))).unwrap_or(Message::Noop)
+            })))).into()
     }
 
     fn programmer_view(&self, context: &ViewContext<Self>) -> View {
