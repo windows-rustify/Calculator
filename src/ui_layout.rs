@@ -38,9 +38,35 @@ pub fn navigation_range(page: usize) -> std::ops::Range<usize> {
     }
 }
 
+// The alternate layer changes functions only; digits, operators, grouping,
+// clear and equals retain their positions in both layers.
+pub fn scientific_keys(second: bool) -> [&'static str; 35] {
+    [
+        "2nd", "(", ")", "C", "⌫",
+        "π", "e", if second { "x³" } else { "x²" }, "1/x", "|x|",
+        if second { "∛x" } else { "√x" }, "xʸ", "EXP", "n!", "÷",
+        if second { "2ˣ" } else { "10ˣ" }, "7", "8", "9", "×",
+        if second { "log₂" } else { "log" }, "4", "5", "6", "−",
+        if second { "eˣ" } else { "ln" }, "1", "2", "3", "+",
+        "mod", "+/−", "0", ".", "=",
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scientific_key_layers_keep_digit_and_operator_positions() {
+        let primary = scientific_keys(false);
+        let alternate = scientific_keys(true);
+        assert_eq!(primary.len(), 35);
+        assert_eq!(primary.iter().zip(alternate.iter()).filter(|(a,b)| a != b).count(), 5);
+        for key in ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "+", "−", "×", "÷", "=", "C", "⌫", "2nd"] {
+            assert_eq!(primary.iter().position(|value| *value == key), alternate.iter().position(|value| *value == key));
+        }
+        for key in ["x³", "∛x", "2ˣ", "log₂", "eˣ"] { assert!(alternate.contains(&key)); }
+    }
 
     #[test]
     fn default_window_is_compact_and_dense_modes_have_finite_layout() {
