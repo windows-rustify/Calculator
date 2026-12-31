@@ -33,3 +33,13 @@ Target startup client size: 360 × 600 DIPs; minimum: 340 × 560 DIPs. This is a
 - [ ] Record screenshots and measured startup, RAM, CPU and executable size changes; only merge when all mandatory project gates pass.
 
 Source-level checks and independent layout/paging tests are included; actual Windows visual verification, compilation and test execution remain pending.
+
+## Scientific workspace revision
+
+- [ ] Test Scientific at initial, minimum and larger client sizes in light, dark and high contrast. Confirm the unified expression/result display, angle/notation row, memory row, both native flyouts and all 35 keys fit without main-workspace scrolling.
+- [ ] Verify native text editing, Enter to commit, keypad keyboard shortcuts, copy, history and memory. A complete expression previews a result; incomplete/invalid input previews a dash until equals reports an error.
+- [ ] Cycle DEG/RAD/GRAD and toggle F-E. Select a function repeatedly in each flyout and verify their keyboard navigation and dismissal.
+- [ ] Toggle 2nd; verify the five alternate functions, stable digit/operator positions and selected state. Test EXP with positive and negative exponents, sign change, clear and backspace.
+- [ ] Run the authored scientific model and layout regression tests, plus the full existing suite; capture Windows screenshots and confirm focus/accessibility at all target DPIs.
+
+The revised Scientific layout is a distinct Winova design using native controls. Tests and Windows rendering are not verified in the authoring environment.
