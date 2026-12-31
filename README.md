@@ -7,7 +7,7 @@ The UI is now built in Rust using [Windows Reactor](https://docs.rs/windows-reac
 ## Development features
 
 - Standard calculator: immediate arithmetic, clear/clear entry, percent, reciprocal, square and square root, repeated equals, session memory and history.
-- Scientific: precedence, parentheses, constants, trigonometric/hyperbolic functions, powers, factorial, logarithms, angle modes and scientific notation.
+- Scientific: compact editable expression/result display with live preview, separate trigonometry and function flyouts, five-column keypad with a 2nd-function layer, precedence, parentheses, constants, powers, factorial, logarithms, DEG/RAD/GRAD and scientific exponent entry/notation.
 - Programmer: HEX/DEC/OCT/BIN; signed decimal display; BYTE/WORD/DWORD/QWORD; fixed-width arithmetic and logic, shifts and an interactive bit editor.
 - Graphing: up to six explicit functions of x on a native WinUI Canvas, zoom buttons, drag and button panning, reset and coordinate inspection.
 - Date calculation: elapsed days/weeks and date offsets.
